@@ -411,6 +411,30 @@ check('tail sees an in-progress recording and its warnings before it ends', () =
   }
 });
 
+// 14c. chain of custody: the log of who touched the evidence is itself chained
+check('audit records the export and redaction, and detects an edited entry', () => {
+  const out = cli(['audit', '--json']);
+  const { entries, integrity } = JSON.parse(out);
+  assert(integrity.ok, `audit chain not intact: ${integrity.message}`);
+  const actions = entries.map((e) => e.action);
+  assert(actions.includes('export'), `no export entry: ${actions.join(', ')}`);
+  assert(
+    entries.every((e) => /@/.test(e.actor)),
+    'entries missing an actor',
+  );
+
+  // Editing any entry must be caught. Work on a copy so the check leaves the
+  // real log usable for anything after it.
+  const auditFile = join(home, 'audit.jsonl');
+  const original = readFileSync(auditFile, 'utf8');
+  writeFileSync(auditFile, original.replace(/"actor":"[^"]+"/, '"actor":"someone-else"'));
+  const tampered = cliFails(['audit', '--verify']);
+  assert(tampered.code === 1, `expected exit 1, got ${tampered.code}`);
+  assert(/edited after the fact/.test(tampered.output), `wrong message: ${tampered.output}`);
+  writeFileSync(auditFile, original);
+  assert(cli(['audit', '--verify']).includes('intact'), 'restore failed');
+});
+
 // 15a. redaction: PII destroyed, anchor + signature survive
 check('redact removes PII while the anchor and signature stay valid', () => {
   const redactHome = join(out, 'redact-home');
@@ -604,8 +628,19 @@ check('watch --once fails the sweep on a policy violation (exit 1, audited)', ()
   );
   assert(code === 1, `expected exit 1, got ${code}`);
   assert(/policy FAIL/.test(output), `no FAIL verdict: ${output}`);
-  const audit = readFileSync(join(watchHome, 'audit.jsonl'), 'utf8');
-  assert(audit.includes('policy-violation'), 'violation not audit-logged');
+  // v1.1: the violation lands in the chained chain-of-custody log, so it can be
+  // shown to have not been removed afterwards.
+  const audit = readFileSync(join(watchHome, 'audit.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => JSON.parse(l));
+  const violation = audit.find((e) => e.action === 'policy');
+  assert(violation, `violation not audit-logged: ${JSON.stringify(audit)}`);
+  assert(violation.outcome === 'denied', `wrong outcome: ${violation.outcome}`);
+  assert(
+    cli(['audit', '--verify'], { home: watchHome }).includes('intact'),
+    'watch audit chain not intact',
+  );
 });
 
 for (const dir of [home, cleanHome, out]) rmSync(dir, { recursive: true, force: true });

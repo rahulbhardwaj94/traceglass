@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RunStore, parsePolicy, verifyRunFull } from '@traceglass/core';
+import { readAuditLog, verifyAuditLog } from '@traceglass/core';
 import { sweepSessions } from './watch.js';
 import { generateKeys } from './keys.js';
 
@@ -94,10 +95,15 @@ describe('sweepSessions', () => {
     expect(result.violations).toBeGreaterThanOrEqual(2); // forbidTools + requireSignature (no keys)
     expect(result.ingested[0]!.policy!.ok).toBe(false);
 
-    const audit = readFileSync(join(home, 'audit.jsonl'), 'utf8').trim().split('\n');
-    const entry = JSON.parse(audit[0]!) as { reason: string; runId: string };
-    expect(entry.reason).toBe('policy-violation');
-    expect(entry.runId).toBe('cc-sess-abc');
+    // v1.1: violations go into the chained chain-of-custody log, so a failed
+    // guardrail cannot be quietly deleted from the record either.
+    const log = readAuditLog(join(home, 'audit.jsonl'));
+    const entry = log.entries[0]!;
+    expect(entry.action).toBe('policy');
+    expect(entry.subject).toBe('cc-sess-abc');
+    expect(entry.outcome).toBe('denied');
+    expect(entry.actor).toMatch(/@/);
+    expect(verifyAuditLog(log).ok).toBe(true);
 
     expect(existsSync(join(home, 'anchors.jsonl'))).toBe(true);
     const anchor = JSON.parse(readFileSync(join(home, 'anchors.jsonl'), 'utf8').trim()) as {

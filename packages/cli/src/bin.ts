@@ -29,6 +29,8 @@ import {
   parsePolicy,
   evaluatePolicy,
   diffRuns,
+  readAuditLog,
+  verifyAuditLog,
   type LeafDiff,
   type RunDiff,
   type StepDiff,
@@ -44,6 +46,7 @@ import { dataDir, storePath } from './paths.js';
 import { DEFAULT_BODY_LIMIT, DEFAULT_RATE_LIMIT, startServe, startServer } from './server.js';
 import { openBrowser } from './open-browser.js';
 import { generateKeys, maybeSign } from './keys.js';
+import { auditPath, localActor, record, recordOrThrow } from './audit-log.js';
 import {
   FileAnchorSink,
   Rfc3161AnchorSink,
@@ -764,19 +767,24 @@ program
       );
       const bodyLimit = bodyLimitMib !== undefined ? bodyLimitMib * 1024 * 1024 : undefined;
 
-      const auditPath = join(dataDir(), 'audit.jsonl');
       const sweep = () => {
         if (retainDays === null) return;
         const cutoff = new Date(Date.now() - retainDays * 24 * 60 * 60 * 1000).toISOString();
         const pruned = store.pruneOlderThan(cutoff);
         if (pruned.length > 0) {
-          const now = new Date().toISOString();
-          const lines = pruned
-            .map((p) => JSON.stringify({ ...p, prunedAt: now, reason: 'retention', retainDays }))
-            .join('\n');
-          appendFileSync(auditPath, lines + '\n');
+          // One chained entry per deleted run: retention removes whole records,
+          // so each deletion needs its own line an auditor can point at.
+          for (const p of pruned) {
+            record({
+              actor: localActor(),
+              action: 'prune',
+              subject: p.id,
+              outcome: 'ok',
+              detail: { reason: 'retention', retainDays, runHash: p.runHash, name: p.name },
+            });
+          }
           console.log(
-            `Retention: pruned ${pruned.length} run(s) older than ${retainDays}d (audited → ${auditPath}).`,
+            `Retention: pruned ${pruned.length} run(s) older than ${retainDays}d (audited → ${auditPath()}).`,
           );
         }
       };
@@ -1177,18 +1185,29 @@ program
         if (!integrity.ok) {
           return die('Refusing to save: the redacted run does not verify. Nothing was changed.');
         }
+        // Fail closed: record the destruction BEFORE performing it. If the log
+        // cannot be written we must not destroy the values, because an
+        // unrecorded erasure is precisely what this trail exists to prevent.
+        try {
+          recordOrThrow({
+            actor: localActor(),
+            action: 'redact',
+            subject: runId,
+            outcome: 'ok',
+            detail: {
+              paths: result.redacted,
+              legacy: Boolean(opts.legacy),
+              reason: opts.reason,
+              runHash: finalRun.runHash,
+            },
+          });
+        } catch (e) {
+          return die(
+            `Refusing to redact: the audit entry could not be written (${friendly(e)}). ` +
+              'Nothing was destroyed. Fix the audit log first — an unrecorded erasure is worse than none.',
+          );
+        }
         store.replaceRedacted(finalRun);
-        appendFileSync(
-          join(dataDir(), 'audit.jsonl'),
-          JSON.stringify({
-            reason: 'redaction',
-            runId,
-            legacy: Boolean(opts.legacy),
-            paths: result.redacted,
-            note: opts.reason,
-            at: new Date().toISOString(),
-          }) + '\n',
-        );
       }
       store.close();
     },
@@ -1241,9 +1260,21 @@ program
   .action((runId: string, opts: { out?: string }) => {
     const store = openStore();
     const run = store.getRun(runId);
-    if (!run) return die(`No stored run with id "${runId}".`);
+    if (!run) {
+      record({ actor: localActor(), action: 'export', subject: runId, outcome: 'error' });
+      return die(`No stored run with id "${runId}".`);
+    }
     const out = resolve(opts.out ?? `run-${runId}.tgev`);
     writeFileSync(out, JSON.stringify(createEnvelope(run), null, 2));
+    // An export puts the full record — payloads included — somewhere the store
+    // no longer controls. That is the access most worth being able to prove.
+    record({
+      actor: localActor(),
+      action: 'export',
+      subject: runId,
+      outcome: 'ok',
+      detail: { file: out, runHash: run.runHash },
+    });
     console.log(`Exported evidence → ${out}`);
     console.log(`runHash: ${run.runHash}`);
     console.log(
@@ -1503,5 +1534,130 @@ program
       if (failures.length > 0 || conflicts.length > 0) process.exit(1);
     },
   );
+
+program
+  .command('audit')
+  .description(
+    'Show the chain of custody: who read, exported, redacted or pruned the evidence — and prove the log itself was not edited',
+  )
+  .option('--verify', 'recompute the chain and exit 1 if the log was altered')
+  .option(
+    '--expect <hash>',
+    'with --verify: require this exact head hash. A chain cannot detect entries trimmed off its own end — only a head you recorded earlier can',
+  )
+  .option('--run <runId>', 'only entries about this run')
+  .option('--actor <who>', 'only entries by actors containing this text')
+  .option('--action <name...>', 'only these actions (read, export, redact, prune, …)')
+  .option('-n, --limit <count>', 'show at most this many, newest last', '50')
+  .option('--json', 'machine-readable output')
+  .action(
+    (opts: {
+      verify?: boolean;
+      expect?: string;
+      run?: string;
+      actor?: string;
+      action?: string[];
+      limit: string;
+      json?: boolean;
+    }) => {
+      const file = auditPath();
+      let log;
+      try {
+        log = readAuditLog(file);
+      } catch (e) {
+        return die(friendly(e));
+      }
+      const integrity = verifyAuditLog(log);
+
+      if (opts.verify) {
+        // A chain commits each entry to the one before it, so nothing after the
+        // head vouches for the head. Someone who deletes the newest entries —
+        // which is exactly what a person covering their own tracks deletes —
+        // leaves a shorter log that still verifies. Only a head recorded
+        // earlier, elsewhere, closes that.
+        const headMismatch =
+          opts.expect !== undefined && opts.expect !== (integrity.lastHash ?? '');
+        const ok = integrity.ok && !headMismatch;
+
+        if (opts.json) {
+          console.log(
+            JSON.stringify(
+              { ...integrity, ok, expectedHead: opts.expect ?? null, headMismatch },
+              null,
+              2,
+            ),
+          );
+        } else {
+          console.log(`  ${integrity.ok ? '✓' : '✗'} ${integrity.message}`);
+          if (headMismatch) {
+            console.log(
+              `  ✗ Head is ${integrity.lastHash ?? '(empty log)'}, expected ${opts.expect}.\n` +
+                '    Entries were trimmed off the end, or this is a different log.',
+            );
+          }
+          if (integrity.lastHash) {
+            console.log(`  last entry: ${integrity.lastHash}`);
+            if (opts.expect === undefined) {
+              console.log(
+                '  Record that hash somewhere this machine cannot reach, and pass it back as\n' +
+                  '  --expect next time. The chain proves no entry was edited or removed from the\n' +
+                  '  middle; only a head you kept proves none were trimmed off the end.',
+              );
+            }
+          }
+        }
+        process.exit(ok ? 0 : 1);
+      }
+
+      const limit = numericOption(opts.limit, '--limit', { min: 1 }) ?? 50;
+      const wanted = new Set(opts.action ?? []);
+      const matched = log.entries.filter(
+        (e) =>
+          (!opts.run || e.subject === opts.run) &&
+          (!opts.actor || e.actor.includes(opts.actor)) &&
+          (wanted.size === 0 || wanted.has(e.action)),
+      );
+      const shown = matched.slice(-limit);
+
+      if (opts.json) {
+        console.log(JSON.stringify({ integrity, entries: shown }, null, 2));
+        return;
+      }
+
+      if (log.entries.length === 0 && log.legacy.length === 0) {
+        console.log(`\n  No audit entries yet (${file}).\n`);
+        console.log('  Reads, exports, redactions and prunes are recorded here as they happen.\n');
+        return;
+      }
+
+      console.log(`\n  chain of custody — ${file}\n`);
+      for (const e of shown) {
+        const when = e.at.slice(0, 19).replace('T', ' ');
+        const mark = e.outcome === 'ok' ? ' ' : e.outcome === 'denied' ? '⨯' : '!';
+        const detail = e.detail ? summariseDetail(e.detail) : '';
+        console.log(
+          `  ${mark} ${String(e.seq).padStart(4)}  ${when}  ${e.action.padEnd(7)} ${e.subject}`,
+        );
+        console.log(`         ${e.actor}${detail ? `  ·  ${detail}` : ''}`);
+      }
+      if (matched.length > shown.length) {
+        console.log(`\n  … ${matched.length - shown.length} older entr(ies) not shown (-n).`);
+      }
+      console.log(`\n  ${integrity.ok ? '✓' : '✗'} ${integrity.message}`);
+      if (!integrity.ok) process.exitCode = 1;
+      console.log('');
+    },
+  );
+
+/** One-line gist of an entry's detail, so the listing stays scannable. */
+function summariseDetail(detail: Record<string, unknown>): string {
+  const parts: string[] = [];
+  if (Array.isArray(detail.paths)) parts.push(`paths: ${detail.paths.join(', ')}`);
+  if (typeof detail.file === 'string') parts.push(`→ ${detail.file}`);
+  if (typeof detail.reason === 'string') parts.push(detail.reason);
+  if (Array.isArray(detail.violations)) parts.push(`${detail.violations.length} violation(s)`);
+  if (typeof detail.query === 'string') parts.push(`q="${detail.query}"`);
+  return parts.join('  ·  ');
+}
 
 program.parseAsync(process.argv);

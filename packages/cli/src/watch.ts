@@ -11,7 +11,7 @@ import {
   type PolicyResult,
   type Run,
 } from '@traceglass/core';
-import { dataDir } from './paths.js';
+import { localActor, record } from './audit-log.js';
 import { maybeSign } from './keys.js';
 import { FileAnchorSink, anchorRecordForRun, defaultAnchorsPath } from './anchors.js';
 
@@ -94,18 +94,19 @@ export async function sweepSessions(store: RunStore, opts: SweepOptions): Promis
       policyResult = evaluatePolicy(run, opts.policy);
       if (!policyResult.ok) {
         result.violations += policyResult.violations.length;
-        // Violations are evidence too: audit-log them next to retention prunes.
-        appendFileSync(
-          join(dataDir(), 'audit.jsonl'),
-          JSON.stringify({
-            reason: 'policy-violation',
-            runId: run.id,
+        // Violations are evidence too: chained next to reads and prunes, so a
+        // failed guardrail cannot be quietly removed from the record either.
+        record({
+          actor: localActor(),
+          action: 'policy',
+          subject: run.id,
+          outcome: 'denied',
+          detail: {
             sessionId: session.id,
             policy: policyResult.policyName,
-            violations: policyResult.violations,
-            at: new Date().toISOString(),
-          }) + '\n',
-        );
+            violations: policyResult.violations.map((v) => ({ rule: v.rule, message: v.message })),
+          },
+        });
       }
     }
 
