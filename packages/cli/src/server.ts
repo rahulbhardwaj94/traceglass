@@ -1,10 +1,9 @@
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, extname, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
-import fastifyStatic from '@fastify/static';
 import {
   RunStore,
   renderReport,
@@ -240,7 +239,12 @@ function resolvePolicy(inline?: Policy): { policy: Policy | null; info: FleetPol
       const policy = parsePolicy(JSON.parse(readFileSync(candidate.file, 'utf8')));
       return {
         policy,
-        info: { configured: true, name: policy.name ?? null, source: candidate.source, error: null },
+        info: {
+          configured: true,
+          name: policy.name ?? null,
+          source: candidate.source,
+          error: null,
+        },
       };
     } catch (e) {
       return {
@@ -376,6 +380,48 @@ function authPath(req: FastifyRequest): string {
 /** True when the request targets the JSON API rather than the static SPA. */
 function isApiRoute(path: string): boolean {
   return path === '/api' || path.startsWith('/api/');
+}
+
+/** Content types for what Vite emits into the SPA build. */
+const CONTENT_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+interface WebAsset {
+  type: string;
+  body: Buffer;
+}
+
+/**
+ * Read the built SPA into memory, keyed by URL path ("/assets/x.js"). The build
+ * is a few hundred KiB and immutable for the life of the process, so holding it
+ * avoids a filesystem lookup per request — and with it any path-traversal or
+ * glob surface (the reason @fastify/static was dropped in 1.0.1).
+ */
+function loadWebAssets(root: string): Map<string, WebAsset> {
+  const assets = new Map<string, WebAsset>();
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const file = join(dir, entry.name);
+      if (entry.isDirectory()) walk(file);
+      else if (entry.isFile()) {
+        assets.set('/' + relative(root, file).split(sep).join('/'), {
+          type: CONTENT_TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream',
+          body: readFileSync(file),
+        });
+      }
+    }
+  };
+  walk(root);
+  return assets;
 }
 
 /** Human-readable byte size for limit messages. */
@@ -600,13 +646,29 @@ export function buildServer(store: RunStore, opts: ServerOptions = {}): FastifyI
 
   const webDir = resolveWebDir();
   if (webDir) {
-    app.register(fastifyStatic, { root: webDir });
-    // SPA fallback: serve index.html for any non-API GET.
+    const assets = loadWebAssets(webDir);
+    const index = assets.get('/index.html');
+    // Only files that existed in the built SPA at startup are servable: the
+    // request path is a map key, never joined onto the filesystem, so there is
+    // no traversal surface. Anything else that is a non-API GET falls back to
+    // index.html for client-side routing.
     app.setNotFoundHandler((req, reply) => {
-      if (req.method === 'GET' && !req.url.startsWith('/api')) {
-        return reply.sendFile('index.html');
+      if (req.method !== 'GET') {
+        return reply.code(404).send({ error: 'not found' });
       }
-      return reply.code(404).send({ error: 'not found' });
+      const pathname = authPath(req);
+      if (isApiRoute(pathname)) return reply.code(404).send({ error: 'not found' });
+      const asset = assets.get(pathname) ?? index;
+      if (!asset) return reply.code(404).send({ error: 'not found' });
+      // Vite fingerprints everything under /assets/, so those never change.
+      const cache =
+        asset !== index && pathname.startsWith('/assets/')
+          ? 'public, max-age=31536000, immutable'
+          : 'no-cache';
+      return reply
+        .header('content-type', asset.type)
+        .header('cache-control', cache)
+        .send(asset.body);
     });
   }
 

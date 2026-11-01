@@ -62,9 +62,9 @@ export const StepSchema = z.object({
   prevHash: z.string(), // hash of previous step; '' for index 0
   // --- v0.6 redaction (all optional; absent on pre-0.6 records) ---
   /** path -> sha256(salt + value) for each payload leaf; HASHED in place of raw values. */
-  commitments: z.record(z.string()).optional(),
+  commitments: z.record(z.string(), z.string()).optional(),
   /** path -> salt. A path missing here whose commitment exists has been redacted. NOT hashed. */
-  salts: z.record(z.string()).optional(),
+  salts: z.record(z.string(), z.string()).optional(),
   /** Audit trail of what was removed and why. NOT hashed (it grows on redaction). */
   redactions: z.array(RedactionRecordSchema).optional(),
 });
@@ -173,6 +173,6 @@ export function parseRun(value: unknown): Run {
 }
 
 /** Safe-parse variant returning Zod's result discriminated union. */
-export function safeParseRun(value: unknown): z.SafeParseReturnType<unknown, Run> {
+export function safeParseRun(value: unknown): z.ZodSafeParseResult<Run> {
   return RunSchema.safeParse(value);
 }

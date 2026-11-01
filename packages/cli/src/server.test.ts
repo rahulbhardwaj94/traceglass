@@ -1,4 +1,13 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { generateKeyPairSync } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { tmpdir } from 'node:os';
@@ -241,7 +250,10 @@ describe('fleet API (v0.10)', () => {
 
   it('scores every run against a configured policy', async () => {
     const { s, a } = await fleetApp({
-      policy: { name: 'no refunds', rules: { forbidTools: ['payments.*'], requireSignature: true } },
+      policy: {
+        name: 'no refunds',
+        rules: { forbidTools: ['payments.*'], requireSignature: true },
+      },
     });
     try {
       const body = (await a.inject({ method: 'GET', url: '/api/fleet' })).json() as FleetResponse;
@@ -637,5 +649,63 @@ describe('serve mode: token auth + collector ingest (v0.3)', () => {
     expect(s.getRun(runId)!.name).toContain('[signed]');
     await a.close();
     s.close();
+  });
+});
+
+// The dashboard is served from an in-memory map of the built SPA (1.0.1 dropped
+// @fastify/static). These need the web build, which CI runs before tests.
+const webDist = join(dirname(fileURLToPath(import.meta.url)), '../../web/dist');
+const webBuilt = existsSync(join(webDist, 'index.html'));
+
+describe.skipIf(!webBuilt)('static dashboard', () => {
+  const indexHtml = webBuilt ? readFileSync(join(webDist, 'index.html'), 'utf8') : '';
+  const assetPath = webBuilt ? '/assets/' + readdirSync(join(webDist, 'assets'))[0]! : '';
+
+  it('serves index.html at / with no-cache', async () => {
+    const res = await app.inject({ method: 'GET', url: '/' });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toContain('text/html');
+    expect(res.headers['cache-control']).toBe('no-cache');
+    expect(res.body).toBe(indexHtml);
+  });
+
+  it('serves a fingerprinted asset with its type and an immutable cache', async () => {
+    const res = await app.inject({ method: 'GET', url: assetPath });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['content-type']).toMatch(/javascript|css/);
+    expect(res.headers['cache-control']).toContain('immutable');
+    expect(res.rawPayload.equals(readFileSync(join(webDist, assetPath)))).toBe(true);
+  });
+
+  it('falls back to index.html for client-side routes', async () => {
+    const res = await app.inject({ method: 'GET', url: '/runs/abc?live=1' });
+    expect(res.statusCode).toBe(200);
+    expect(res.body).toBe(indexHtml);
+  });
+
+  it.each([
+    '/../package.json',
+    '/%2e%2e/%2e%2e/package.json',
+    '/assets/..%2f..%2f..%2fpackage.json',
+    '/..%5c..%5cpackage.json',
+    '//etc/passwd',
+  ])('never reads outside the build: %s', async (url) => {
+    const res = await app.inject({ method: 'GET', url });
+    // Either the SPA shell or a 404 — never a file from elsewhere on disk.
+    if (res.statusCode === 200) expect(res.body).toBe(indexHtml);
+    else expect(res.statusCode).toBe(404);
+    expect(res.body).not.toContain('"name"');
+  });
+
+  it('unknown API paths and non-GET methods stay 404 JSON', async () => {
+    for (const req of [
+      { method: 'GET' as const, url: '/api/nope' },
+      { method: 'GET' as const, url: '/%61pi/nope' },
+      { method: 'DELETE' as const, url: '/' },
+    ]) {
+      const res = await app.inject(req);
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: 'not found' });
+    }
   });
 });

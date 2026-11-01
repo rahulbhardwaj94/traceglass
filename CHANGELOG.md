@@ -4,17 +4,130 @@ All notable changes to traceglass are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-All packages (`@traceglass/core`, `@traceglass/sdk`, `traceglass`) are versioned
-and released together; `@traceglass/sdk` and `traceglass` pin `@traceglass/core`
-exactly.
+All packages (`@traceglass/core`, `@traceglass/sdk`, `@traceglass/mcp`,
+`@traceglass/otel`, `traceglass`) are versioned and released together, and each
+pins its `@traceglass/*` dependencies exactly.
 
 This file was reconstructed from the commit history in v0.8. Entries at v0.2.0
 and later are derived from the release commits themselves.
 
 ## [Unreleased]
 
+## [1.1.0] — 2026-11-01
+
+### Security
+
+- **Cleared every advisory in the production dependency tree.** A fresh
+  `npm install traceglass@1.0.0` reported 6 advisories (3 high, 3 moderate),
+  and the nightly audit had failed since 2026-09-10 without anyone being told.
+  - `fastify` → `^5.12.7`: schema-validation, header-validation and
+    request-body-replacement bypasses, an auth bypass via malformed URLs
+    reaching not-found handlers, and an HTTP/2 DoS.
+  - `fast-uri` (fastify transitive) → 3.1.9 / 4.2.3: host confusion and SSRF
+    in URI normalization.
+  - `zod` 3 → `^4.6.7`: unbounded memory while validating oversized
+    constrained collections. Zod 3 has no fixed release. Validation behaviour
+    and every frozen hash vector are unchanged.
+  - `@fastify/static` **removed**, and with it `glob`, `minimatch` and
+    `brace-expansion` (DoS and an AbortSignal bypass). Its latest release still
+    depends on an affected `glob`, so the dashboard is now served from an
+    in-memory map of the built SPA: a request path is a lookup key, never
+    joined onto the filesystem, so there is no traversal surface to get right.
+
 ### Added
 
+- **Chain of custody.** The audit log is now hash-chained like a run, and
+  records actor, action, subject, outcome and detail for exports, reads,
+  redactions, retention prunes and policy violations. `traceglass audit` lists
+  and filters it; `--verify` recomputes the chain and `--expect <hash>` pins the
+  head so that trimming the newest entries is caught too.
+
+### Changed
+
+- `safeParseRun` now returns `z.ZodSafeParseResult<Run>` (the zod 4 name for
+  the same discriminated union).
+
+### Fixed
+
+- The published tarball shipped stale dashboard bundles from earlier builds,
+  because the CLI build copied the web build over `dist/web` without clearing
+  it first.
+- The tag-gated publish job and `check-tag-version.mjs` covered only core, sdk
+  and cli, so `@traceglass/mcp` and `@traceglass/otel` would have stayed at
+  their previous version on every release.
+- CI now opens (or comments on) a GitHub issue when a scheduled run fails. The
+  nightly audit failed for six weeks and nobody saw it.
+
+## [1.0.0] — 2026-07-26
+
+"Adoptable": getting runs into the format.
+
+### Added
+
+- `@traceglass/mcp`: records Model Context Protocol tool calls, so one adapter
+  covers every MCP tool already installed.
+- `@traceglass/otel`: a span processor that turns `gen_ai.*` spans into
+  records with a config change and no code edits.
+- `traceglass diff <a> <b>` for runs or `.tgev` files: steps added, removed,
+  reordered or altered, and where cost moved. A redacted leaf is reported as
+  not comparable rather than changed. `--fail-on-change` gates CI.
+- A GitHub Action that runs `check --policy` as a PR gate.
+- A fleet view in the dashboard, and a worked forensic example in the docs.
+
+### Fixed
+
+- The NFC/NFD test vectors held the same normalized string, so an
+  implementation that normalized everything still passed. Found by the Python
+  verifier.
+
+## [0.9.0] — 2026-07-26
+
+"Third-party verifiable."
+
+### Added
+
+- An independent Python verifier, written from `SPEC.md` rather than ported.
+  It reproduces all frozen vectors, and its number formatter was
+  differential-tested against V8 over 49,525 doubles.
+- RFC 3161 timestamping and Rekor anchoring, with the anchor itself verified.
+  Network use remains opt-in, and only a hash leaves the machine.
+
+### Security
+
+- **tgcanon/2** closes three format defects: run metadata (currency, status,
+  name, totals) was not covered by the hash; commitment paths were ambiguous,
+  which crashed the SDK on dotted keys; and redaction was unauthenticated.
+  Records declare their version, and everything written since 0.3.0 still
+  verifies bit-identically.
+- A hand-written `anchors.jsonl` line for a run that never existed used to be
+  accepted.
+
+### Fixed
+
+- The CI matrix passes on Windows (binary fixtures, file:// imports, and a
+  libuv crash on exit under Node 24).
+
+## [0.8.0] — 2026-07-25
+
+Tagged but not published to npm; its changes first shipped in 0.9.0.
+
+### Security
+
+- `forbidTools` was defeated by casing, surrounding whitespace or a zero-width
+  character. Tool names are now folded (NFKC, zero-width strip, trim,
+  lowercase) on both sides before matching. Confusable scripts remain a known
+  gap.
+
+### Added
+
+- An adversarial test suite: 247 tests across 10 attack families.
+- `traceglass vacuum`, plus a one-time purge on open (gated by
+  `PRAGMA user_version`) for databases whose 0.6.0–0.7.0 redactions left
+  recoverable plaintext in freed pages. Schema versioning refuses a
+  future-version database rather than corrupting it.
+- Collector limits: a 32 MiB body cap checked from `Content-Length` before
+  buffering, and 120 ingests/min per IP. Reads are never throttled.
+- `SPEC.md` with frozen test vectors, and a threat model.
 - GitHub Actions CI (`.github/workflows/ci.yml`): build, typecheck, test, and
   the `scripts/e2e-check.mjs` outcome check across Node 20/22/24 on Ubuntu,
   macOS, and Windows. Runs on push, pull request, and a nightly schedule.
@@ -153,7 +266,7 @@ and later are derived from the release commits themselves.
 ### Added
 
 - **Watch mode.** `traceglass watch [--dir] [--interval] [--settle] [--policy]
-  [--anchor]` sweeps for finished Claude Code sessions and ingests, hash-chains,
+[--anchor]` sweeps for finished Claude Code sessions and ingests, hash-chains,
   signs, policy-checks, and optionally anchors each one. `--once` runs a single
   sweep for cron/CI and exits 1 if any new session violated policy. Violations
   are appended to the audit log alongside retention prunes.

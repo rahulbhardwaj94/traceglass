@@ -1,6 +1,6 @@
 {
   "name": "@traceglass/core",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Core engine for traceglass: model, ingest, analyze, integrity, store, report",
   "type": "module",
   "main": "./dist/index.js",
@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "better-sqlite3": "^11.7.0",
-    "zod": "^3.24.0"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.11"

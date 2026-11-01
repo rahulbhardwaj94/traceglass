@@ -1,8 +1,53 @@
 # traceglass — what's left to build
 
-Status as of 2026-07-25. All packages at **0.7.2** (npm + main in sync,
-`>=0.3.0 <0.7.2` deprecated). 163 tests, 19 outcome checks, 0 production
+Status as of 2026-11-01. All five packages at **1.1.0** on main (npm still at
+1.0.0 until it is published). 646 tests, 19 outcome checks, 0 production
 advisories.
+
+## Where we are (2026-11)
+
+**Shipped since this file was written:** all of Tier 0 (adversarial suite, CI,
+`SECURITY.md` + both GHSAs, `vacuum`, schema versioning, collector limits),
+most of Tier 1 (`SPEC.md` + frozen vectors, tgcanon/2, the Python verifier,
+RFC 3161 and Rekor anchoring, the threat model), most of Tier 2 (MCP and OTel
+adapters, the GitHub Action, `diff`, fleet view, a worked forensic example), and
+3.2 chain of custody.
+
+**Still open from the tiers below:** key rotation and revocation, KMS/HSM
+signing, Merkle batching of anchors (1.1); confusable-script policy bypass;
+framework adapters beyond MCP/OTel (2.1); a docs site (2.4); all of Tier 3
+except 3.2.
+
+**Lesson from 1.0.0:** it reached npm with clean dependencies and was
+vulnerable six weeks later. The nightly audit caught it on 2026-09-10 and
+failed every night after that, but nobody was notified, and GitHub then
+disabled the schedule for inactivity. CI now opens an issue on a scheduled
+failure.
+
+### Next: from tool to product (testers first)
+
+A market scan (2026-11) changed the order. Replay and cost views for Claude
+Code are now a crowded category, and signed MCP tool-call receipts exist
+elsewhere (protect-mcp, mcp-firewall). One gap stands out: a September 2026
+paper (arXiv 2609.30266) showed that coding agents, Claude Code included, will
+delete their own session traces, whether asked to or under reward pressure.
+`traceglass open` reads those same files after the fact, so it replays whatever
+the agent left behind.
+
+1. **Capture at the moment of action.** `traceglass install claude-code` sets
+   up hooks that record each tool call as it happens, into a store the agent
+   cannot silently rewrite. It then flags sessions whose on-disk log no longer
+   matches the capture. The tester demo reproduces the paper's attack.
+2. **Block, then prove.** Policy checks before a tool runs (destructive
+   database and cloud-volume commands, stray secrets, `rm -rf`), with every
+   block recorded as signed evidence.
+3. **First ten minutes.** `traceglass doctor`, a no-argument `npx traceglass`
+   that lands somewhere useful, and plain-language first-run errors.
+4. **Tester program.** 5–10 heavy Claude Code users for two weeks, with a
+   `traceglass feedback` command that pre-fills a GitHub issue (still no
+   telemetry), a task script, and a short survey.
+
+Everything below is the original backlog, kept for its reasoning.
 
 This document is the standing backlog. It is ordered by one question:
 

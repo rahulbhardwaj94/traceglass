@@ -171,7 +171,8 @@ jobs:
             exit 1
           fi
 
-      # Order matters: sdk and cli pin core exactly, so core must exist first.
+      # Order matters: every package pins its @traceglass/* deps exactly, so
+      # core goes first and mcp (which pins sdk) after sdk.
       - name: publish @traceglass/core
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
@@ -182,7 +183,47 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish -w @traceglass/sdk --access public --provenance
 
+      - name: publish @traceglass/mcp
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish -w @traceglass/mcp --access public --provenance
+
+      - name: publish @traceglass/otel
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish -w @traceglass/otel --access public --provenance
+
       - name: publish traceglass
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish -w traceglass --access public --provenance
+
+  # ---------------------------------------------------------------------------
+  # A failing nightly that nobody sees is no gate at all: from 2026-09-10 the
+  # audit failed every night for six weeks, against a published release, and
+  # the only signal was a red badge. On a scheduled failure, open an issue (or
+  # comment on the open one) so it lands in someone's notifications.
+  # ---------------------------------------------------------------------------
+  alert:
+    name: alert on scheduled failure
+    needs: [audit, lint, test]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: open or update the nightly-failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly CI failing"
+          existing=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          body="Scheduled run failed: $RUN_URL"$'\n\n'"Most often this is a new advisory in the production dependency tree (the audit job). Fix it, release, and close this issue."
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

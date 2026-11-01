@@ -43,7 +43,7 @@ The more of this you can provide, the faster a fix lands:
   is private and vite is a devDependency, so none of it ships. Only
   `npm audit --omit=dev` gates a release.
 - running `serve` bound to a non-loopback interface without a token — the CLI
-  refuses this by design; if you find a way around the refusal, that *is* in
+  refuses this by design; if you find a way around the refusal, that _is_ in
   scope
 - an attacker who already has write access to the machine holding the store and
   the private signing key. The threat model assumes the key is protected; the
@@ -53,18 +53,19 @@ The more of this you can provide, the faster a fix lands:
 
 ## Supported versions
 
-traceglass is pre-1.0 and ships from a single line. Security fixes land on the
-latest minor only, and the practical advice is always to move to the newest
-patch release.
+traceglass ships from a single line. Security fixes land on the latest minor
+only, and the practical advice is always to move to the newest release.
 
-| Version | Supported                              |
-| ------- | -------------------------------------- |
-| 0.7.x   | ✅ Yes                                 |
-| 0.6.x   | ❌ No — upgrade (see advisories below) |
-| 0.3–0.5 | ❌ No — upgrade (see advisories below) |
-| < 0.3   | ❌ No                                  |
+| Version | Supported                                      |
+| ------- | ---------------------------------------------- |
+| 1.1.x   | ✅ Yes                                         |
+| 1.0.x   | ❌ No — vulnerable dependencies (fastify, zod) |
+| 0.9.x   | ❌ No — vulnerable dependencies; upgrade       |
+| < 0.9   | ❌ No — upgrade (see advisories below)         |
 
-Every release before 0.7.2 carries at least one known, fixed security defect.
+Every release before 0.7.2 carries at least one known, fixed security defect in
+traceglass itself. 1.0.0 and earlier also resolve to dependency versions with
+published advisories (see the 1.1.0 entry in [CHANGELOG.md](CHANGELOG.md)).
 There is no supported configuration of an older release; upgrade.
 
 ## Response targets
@@ -72,13 +73,13 @@ There is no supported configuration of an older release; upgrade.
 These are targets for a small project, not a contractual SLA. They are counted
 from when a report is received.
 
-| Stage                                    | Target                           |
-| ---------------------------------------- | -------------------------------- |
-| Acknowledge receipt                      | 3 business days                  |
-| Initial assessment (severity, in-scope?) | 7 calendar days                  |
-| Fix or documented mitigation — high/crit | 14 calendar days                 |
-| Fix or documented mitigation — mod/low   | 30 calendar days                 |
-| Public advisory after a fix ships        | Same day as the patched release  |
+| Stage                                    | Target                          |
+| ---------------------------------------- | ------------------------------- |
+| Acknowledge receipt                      | 3 business days                 |
+| Initial assessment (severity, in-scope?) | 7 calendar days                 |
+| Fix or documented mitigation — high/crit | 14 calendar days                |
+| Fix or documented mitigation — mod/low   | 30 calendar days                |
+| Public advisory after a fix ships        | Same day as the patched release |
 
 If a deadline is going to slip, we will say so in the report thread rather than
 go quiet.
@@ -126,10 +127,10 @@ file.
 Both are fixed and publicly disclosed. Source text lives in
 [`.github/advisories/`](.github/advisories/).
 
-| GHSA                                                                                                        | Fixed in | Affects     | Severity | Summary                                                                        |
-| ----------------------------------------------------------------------------------------------------------- | -------- | ----------- | -------- | ------------------------------------------------------------------------------ |
+| GHSA                                                                                                         | Fixed in | Affects     | Severity | Summary                                                                        |
+| ------------------------------------------------------------------------------------------------------------ | -------- | ----------- | -------- | ------------------------------------------------------------------------------ |
 | [GHSA-69r3-wwg5-x52j](https://github.com/rahulbhardwaj94/traceglass/security/advisories/GHSA-69r3-wwg5-x52j) | 0.7.2    | 0.3.0–0.7.1 | High     | Percent-encoded path skipped the read authorization gate on non-loopback binds |
 | [GHSA-gg8v-j45q-wq22](https://github.com/rahulbhardwaj94/traceglass/security/advisories/GHSA-gg8v-j45q-wq22) | 0.7.1    | 0.6.0–0.7.0 | Moderate | Redacted values stayed recoverable from freed SQLite pages and the WAL         |
 
 Both were found in internal review and fixed before any report from a user.
-Everything below 0.9.0 is deprecated on npm; 1.0.0 is the current release.
+Everything below 0.9.0 is deprecated on npm; 1.1.0 is the current release.

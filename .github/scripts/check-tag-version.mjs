@@ -7,7 +7,7 @@
  *
  *   1. the tag is v<semver>
  *   2. every publishable workspace is at exactly that version
- *   3. the exact-pin cross-dependencies (sdk -> core, cli -> core) match too
+ *   3. every exact-pin @traceglass/* cross-dependency matches too
  *
  * Usage: node .github/scripts/check-tag-version.mjs v0.8.0
  */
@@ -31,7 +31,13 @@ if (!match) {
 const expected = match[1];
 
 // Workspaces that actually get published. @traceglass/web is private.
-const publishable = ['packages/core', 'packages/sdk', 'packages/cli'];
+const publishable = [
+  'packages/core',
+  'packages/sdk',
+  'packages/mcp',
+  'packages/otel',
+  'packages/cli',
+];
 
 const errors = [];
 
@@ -51,11 +57,12 @@ for (const dir of publishable) {
     errors.push(`${pkg.name}: version ${pkg.version} != tag ${expected}`);
   }
 
-  // sdk and cli pin @traceglass/core exactly; a stale pin would publish a
-  // package that resolves to the previous core at install time.
-  const pinned = pkg.dependencies?.['@traceglass/core'];
-  if (pinned !== undefined && pinned !== expected) {
-    errors.push(`${pkg.name}: depends on @traceglass/core@${pinned}, expected ${expected}`);
+  // Every @traceglass/* dependency is pinned exactly; a stale pin would publish
+  // a package that resolves to the previous release at install time.
+  for (const [dep, pinned] of Object.entries(pkg.dependencies ?? {})) {
+    if (dep.startsWith('@traceglass/') && pinned !== expected) {
+      errors.push(`${pkg.name}: depends on ${dep}@${pinned}, expected ${expected}`);
+    }
   }
 }
 
@@ -65,4 +72,4 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
-console.log(`✓ ${tag}: all publishable packages at ${expected}, core pins consistent`);
+console.log(`✓ ${tag}: all publishable packages at ${expected}, @traceglass/* pins consistent`);
